@@ -1,0 +1,260 @@
+/* ==========================================================================
+   latentPathR — BiocStyle vignette CSS
+   Sophisticated styling for Bioconductor HTML vignettes
+   ========================================================================== */
+
+/* --- Typography -------------------------------------------------------- */
+body {
+  font-family: "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 15px;
+  line-height: 1.65;
+  color: #2c2c2c;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1.5em 2em;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-weight: 600;
+  color: #1a1a2e;
+  margin-top: 1.8em;
+  margin-bottom: 0.5em;
+}
+
+h1 {
+  font-size: 2em;
+  border-bottom: 3px solid #16213e;
+  padding-bottom: 0.3em;
+}
+
+h2 {
+  font-size: 1.5em;
+  border-bottom: 2px solid #0f3460;
+  padding-bottom: 0.2em;
+}
+
+h3 {
+  font-size: 1.2em;
+  color: #0f3460;
+}
+
+/* --- Code Blocks ------------------------------------------------------- */
+pre, code {
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", Consolas,
+               "Courier New", monospace;
+  font-size: 0.88em;
+}
+
+pre {
+  background: #f7f8fa;
+  border: 1px solid #e0e3e8;
+  border-radius: 6px;
+  padding: 1em 1.2em;
+  overflow-x: auto;
+  line-height: 1.45;
+}
+
+pre code {
+  background: none;
+  padding: 0;
+}
+
+code {
+  background: #edf0f4;
+  border-radius: 3px;
+  padding: 0.15em 0.4em;
+}
+
+/* --- Inline / Display Math --------------------------------------------- */
+/* KaTeX / MathJax subtle background for display math */
+.math.display {
+  background: #fafbfc;
+  border-left: 3px solid #0f3460;
+  padding: 0.8em 1.2em;
+  margin: 1em 0;
+  border-radius: 4px;
+}
+
+/* --- Tables ------------------------------------------------------------ */
+table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 1.2em 0;
+  font-size: 0.92em;
+}
+
+thead {
+  background: #16213e;
+  color: #ffffff;
+}
+
+th {
+  padding: 0.6em 0.9em;
+  text-align: left;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+td {
+  padding: 0.5em 0.9em;
+  border-bottom: 1px solid #e0e3e8;
+}
+
+tbody tr:nth-child(even) {
+  background: #f7f8fa;
+}
+
+tbody tr:hover {
+  background: #e8f0fe;
+}
+
+/* --- Figures ----------------------------------------------------------- */
+.figure, .figure img, img {
+  max-width: 100%;
+  height: auto;
+}
+
+.figure img, p img {
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  margin: 0.4em 0;
+  cursor: zoom-in;
+  transition: box-shadow 0.2s ease, transform 0.15s ease;
+}
+
+.figure img:hover, p img:hover {
+  box-shadow: 0 4px 18px rgba(15, 52, 96, 0.28);
+  transform: scale(1.012);
+}
+
+/* Zoom hint overlay on hover */
+.figure {
+  position: relative;
+}
+
+.figure::after {
+  content: "🔍 Click to zoom";
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  background: rgba(22, 33, 62, 0.82);
+  color: #fff;
+  font-size: 11px;
+  padding: 3px 10px;
+  border-radius: 12px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.figure:hover::after {
+  opacity: 1;
+}
+
+/* --- Blockquotes ------------------------------------------------------- */
+blockquote {
+  border-left: 4px solid #0f3460;
+  margin: 1.2em 0;
+  padding: 0.5em 1.2em;
+  background: #f0f4ff;
+  border-radius: 0 6px 6px 0;
+  color: #3a3a4a;
+}
+
+blockquote p {
+  margin: 0.3em 0;
+}
+
+/* --- Callout boxes ----------------------------------------------------- */
+.note, .warning, .tip {
+  padding: 0.8em 1.2em;
+  margin: 1em 0;
+  border-radius: 6px;
+  border-left: 4px solid;
+}
+
+.note {
+  background: #e8f0fe;
+  border-color: #1a73e8;
+}
+
+.warning {
+  background: #fef7e0;
+  border-color: #f9ab00;
+}
+
+.tip {
+  background: #e6f4ea;
+  border-color: #34a853;
+}
+
+/* --- TOC styling ------------------------------------------------------- */
+#TOC {
+  background: #f7f8fa;
+  border: 1px solid #e0e3e8;
+  border-radius: 8px;
+  padding: 1em 1.5em;
+  margin: 1em 0 2em 0;
+}
+
+#TOC ul {
+  padding-left: 1.2em;
+}
+
+#TOC li {
+  margin: 0.25em 0;
+}
+
+#TOC a {
+  color: #0f3460;
+  text-decoration: none;
+}
+
+#TOC a:hover {
+  text-decoration: underline;
+  color: #1a73e8;
+}
+
+/* --- Links ------------------------------------------------------------- */
+a {
+  color: #1a73e8;
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* --- Horizontal rules -------------------------------------------------- */
+hr {
+  border: none;
+  border-top: 1px solid #e0e3e8;
+  margin: 2em 0;
+}
+
+/* --- Footnotes --------------------------------------------------------- */
+.footnotes {
+  font-size: 0.85em;
+  color: #666;
+  border-top: 1px solid #e0e3e8;
+  padding-top: 1em;
+  margin-top: 2em;
+}
+
+/* --- Key / formula highlight ------------------------------------------- */
+.formula-box {
+  background: linear-gradient(135deg, #f0f4ff 0%, #fafbfc 100%);
+  border: 1px solid #c5d5f0;
+  border-radius: 8px;
+  padding: 1.2em 1.5em;
+  margin: 1.2em 0;
+}
+
+/* --- Print styles ------------------------------------------------------ */
+@media print {
+  body { max-width: none; padding: 0; }
+  pre, code { font-size: 0.8em; }
+  img { box-shadow: none; }
+  #TOC { border: 1px solid #ccc; }
+}

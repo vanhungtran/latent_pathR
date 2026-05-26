@@ -1,0 +1,911 @@
+---
+title: "Tracing Pathway Trajectories: Latent Dynamics in Longitudinal Transcriptomics with latentPathR"
+author: "Lucas VHH Tran"
+date: "`r Sys.Date()`"
+output:
+  BiocStyle::html_document:
+    toc: true
+    toc_depth: 3
+    css: bioc_style.css
+    includes:
+      in_header: header.html
+vignette: >
+  %\VignetteIndexEntry{Tracing Pathway Trajectories: Latent Dynamics in Longitudinal Transcriptomics}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment = "#>",
+  fig.width = 10,
+  fig.height = 8,
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+# Introduction
+
+The `latentPathR` package provides a comprehensive toolkit for analysing
+longitudinal transcriptomic data through the lens of pathway biology. This
+vignette covers the **core pipeline**: scoring, state discovery, Markov
+transitions, ridge-penalised dynamics, mixed-effects models, and optimal transport.
+
+$$
+Y_{i,j,t} = \mu_j + \delta_{g(i),j} + \beta_{g(i),j}\cdot t + f_{g(i),j}(t) + u_i + \epsilon_{i,j,t}
+$$
+
+where $Y_{i,j,t}$ is the score for pathway $j$ in subject $i$ at time $t$,
+$\mu_j$ is the baseline mean, $\delta$ is a group offset, $\beta$ is the
+linear slope, $f(t)$ captures non-linear effects, $u_i \sim \mathcal{N}(0,\sigma_u^2)$
+is a subject-level random intercept, and $\epsilon \sim \mathcal{N}(0,\sigma_\epsilon^2)$
+is Gaussian noise.
+
+**Core methods in this vignette:**
+
+1. **Pathway scoring** with GSVA or z-score fallback
+2. **Latent state discovery** via k-means clustering
+3. **Markov transition analysis** for state dynamics
+4. **Ridge transition modeling** for pathway-to-pathway dynamics
+5. **Mixed-effects modeling** for longitudinal trajectories
+6. **Optimal transport analysis** for distribution shifts
+
+For advanced methods including sparse VAR, GAM, functional PCA, and lagged
+panel models, see the companion vignette: `vignette("latentPathR_advanced")`.
+
+# Setup
+
+## Load Packages
+
+```{r load-packages}
+library(latentPathR)
+library(dplyr)
+library(ggplot2)
+library(patchwork)
+```
+
+## Load Data
+
+```{r load-data, eval=FALSE}
+# Load GSE193309 data from this repository's raw-data directory
+data <- load_geo_dataset(
+  "GSE193309",
+  data_dir = "data-raw",
+  expr_file = file.path("data-raw", "GSE193309_count_matrix.rds"),
+  meta_file = file.path("data-raw", "GSE193309_metadata.rds")
+)
+
+# Extract expression and metadata
+expr <- data$expr
+metadata <- data$metadata
+
+# Normalize gene IDs to symbols
+expr_norm <- normalize_gene_ids(expr, from_type = "ENTREZID")
+
+# Build analysis-ready metadata
+meta_tbl <- build_metadata_table(metadata)
+head(meta_tbl)
+```
+
+### Expected metadata format
+
+```{r output-meta, echo=FALSE}
+meta_example <- data.frame(
+  subject   = c("LS01","LS01","LS01","LS02","LS02","LS02"),
+  group     = rep("LS", 6),
+  time_bin  = rep(c("BL","Month 3","Month 6"), 2),
+  time_num  = c(0,3,6,0,3,6),
+  sample    = c("LS01_BL","LS01_Month 3","LS01_Month 6","LS02_BL","LS02_Month 3","LS02_Month 6"),
+  stringsAsFactors = FALSE
+)
+knitr::kable(meta_example, caption = "Example metadata table (head). Each row is a subject-timepoint combination.", row.names = FALSE)
+```
+
+# Part 1: Pathway Scoring
+
+## Get Gene Sets
+
+```{r gene-sets}
+# Load all built-in gene sets
+all_sets <- get_gene_sets("all62")
+length(all_sets)
+
+# Or select specific categories
+immune_sets <- get_gene_sets("ad_immune")
+barrier_sets <- get_gene_sets("ad_barrier")
+
+# View pathway categories
+cat_map <- get_pathway_categories(names(all_sets))
+head(cat_map)
+table(cat_map$category)
+```
+
+### Built-in gene sets
+
+The package ships with 62 curated gene sets spanning key biological
+processes in atopic dermatitis and inflammatory skin disease:
+
+```{r output-gene-sets, echo=FALSE}
+gs_table <- data.frame(
+  Category = c("Adaptive / Cytokine", "Innate / Inflammation", "Barrier / Structure",
+               "Barrier / Lipid", "Innate / Antimicrobial", "Signaling",
+               "Remodeling", "Stress", "Other Immune"),
+  N = c(8, 12, 7, 4, 6, 5, 6, 5, 9),
+  Examples = c("Th2 Polarization, Type2 Cytokine", "IL1/IL6/TNF, IFN Response",
+               "Cornified Envelope, Barrier Repair", "Lipid Metabolism, Ceramide",
+               "Antimicrobial Peptides, S100 Proteins", "JAK/STAT, NF-kB",
+               "Matrix Remodeling, Collagen", "Oxidative Stress, ER Stress",
+               "Treg, Th17, B Cell Activation"),
+  stringsAsFactors = FALSE
+)
+knitr::kable(gs_table, caption = "Built-in gene set categories and counts. Use `get_gene_sets('all62')` to load all sets, or category-specific subsets like `get_gene_sets('ad_immune')`.", row.names = FALSE)
+```
+
+## Score Pathways
+
+```{r score-pathways, eval=FALSE}
+# Score gene sets using GSVA (falls back to z-score if GSVA unavailable)
+scores <- score_gene_sets(
+  expr = expr_norm,
+  gene_sets = all_sets,
+  is_counts = TRUE,
+  min_genes = 2,
+  verbose = TRUE
+)
+
+# View results
+head(scores)
+```
+
+### How pathway scoring works
+
+`score_gene_sets()` converts gene-level expression into pathway-level activity
+scores. Two scoring strategies are available, with automatic fallback:
+
+**1. GSVA (Gene Set Variation Analysis)** — the default method when the
+`GSVA` package is installed. GSVA is a non-parametric, unsupervised method
+that estimates variation of gene set enrichment over a sample population.
+For each sample and each gene set, it:
+
+- Estimates a kernel density of the expression values for genes **in** the set
+- Estimates a kernel density for genes **not in** the set
+- Computes a Kolmogorov–Smirnov-like running sum statistic along the ranked
+  expression values, producing a per-sample enrichment score
+
+The score can be interpreted as the degree to which the genes in a pathway
+are coordinately up- or down-regulated in a given sample relative to the
+background distribution.
+
+**2. Z-score fallback** — used automatically when the `GSVA` package is not
+available (e.g., in minimal environments). For each sample and pathway:
+
+$$
+z_{i,j} = \frac{\frac{1}{|G_j|}\sum_{g \in G_j} x_{i,g} - \mu_{i}}
+                 {\sigma_{i}}
+$$
+
+where $x_{i,g}$ is the log-normalised expression of gene $g$ in sample $i$,
+$G_j$ is the set of genes in pathway $j$, and $\mu_i$, $\sigma_i$ are the
+mean and standard deviation of expression across **all** genes in sample $i$.
+This gives a standardised mean expression for each pathway, centered and
+scaled per sample.
+
+**Key parameters:**
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `is_counts` | `TRUE` | Whether input is raw counts (if `TRUE`, library-size normalisation is applied) |
+| `min_genes` | `2` | Minimum number of genes from a gene set that must be present in the data |
+| `verbose` | `FALSE` | Whether to print progress messages during GSVA computation |
+
+The resulting `scores` data frame contains one row per sample–pathway
+combination, with the column `score` representing the pathway activity level.
+
+### Expected scores format
+
+```{r output-scores, echo=FALSE}
+scores_example <- data.frame(
+  sample   = c("S1_BL","S1_BL","S1_BL","S1_Month 3","S1_Month 3","S1_Month 3"),
+  pathway  = c("Th2_Polarization","JAK_STAT","IFN_Response",
+               "Th2_Polarization","JAK_STAT","IFN_Response"),
+  score    = c(0.83, 0.41, -0.12, 1.05, 0.56, 0.08),
+  subject  = rep("S1", 6),
+  group    = rep("LS", 6),
+  time_bin = rep(c("BL","Month 3"), each = 3),
+  time_num = rep(c(0, 3), each = 3),
+  stringsAsFactors = FALSE
+)
+knitr::kable(scores_example, caption = "Example pathway scores (head). Each row is one pathway score for one subject at one timepoint.", row.names = FALSE, digits = 3)
+```
+
+## Compute Proportions
+
+```{r proportions, eval=FALSE}
+# Add metadata to scores
+scores_meta <- scores %>%
+  left_join(meta_tbl, by = "sample")
+
+# Compute proportions within each sample
+props <- compute_pathway_proportions(scores_meta, shift_quantile = 0.025)
+props <- props %>%
+  left_join(meta_tbl, by = "sample")
+head(props)
+```
+
+### Proportion normalisation
+
+Scores are non-negatively shifted by the $q$-th quantile $c$ (default $q=0.025$)
+and normalised so that all $P$ pathways within a sample sum to 1:
+
+$$
+p_{i,j,t} = \frac{\max(0,\; Y_{i,j,t} - c)}
+                 {\sum_{k=1}^{P} \max(0,\; Y_{i,k,t} - c)}$$
+
+### Expected output
+
+```{r output-props, echo=FALSE}
+# Display example proportion output (simulated demo data)
+props_example <- data.frame(
+  sample     = c("S1_BL","S1_BL","S1_BL","S1_Month 3","S1_Month 3","S1_Month 3"),
+  pathway    = c("Th2_Polarization","JAK_STAT","IFN_Response",
+                 "Th2_Polarization","JAK_STAT","IFN_Response"),
+  score      = c(0.83, 0.41, -0.12, 1.05, 0.56, 0.08),
+  proportion = c(0.28, 0.19, 0.08, 0.31, 0.21, 0.10),
+  group      = rep("LS", 6),
+  time_bin   = rep(c("BL","Month 3"), each = 3),
+  stringsAsFactors = FALSE
+)
+knitr::kable(props_example, caption = "Example proportion output (simulated data). Proportions always sum to 1 per sample.", digits = 3)
+```
+
+### Example output figures
+
+#### Spaghetti plots by pathway {.tabset}
+
+```{r fig-part1-spaghetti, echo=FALSE, out.width='85%', fig.cap='Spaghetti plot for Th2 Polarization.'}
+knitr::include_graphics("figures/01_gsva_spaghetti_th2polarization.png")
+```
+
+```{r fig-part1-spaghetti-jak, echo=FALSE, out.width='85%', fig.cap='Spaghetti plot for JAK/STAT signaling.'}
+knitr::include_graphics("figures/01_gsva_spaghetti_jakstat.png")
+```
+
+```{r fig-part1-spaghetti-ifn, echo=FALSE, out.width='85%', fig.cap='Spaghetti plot for IFN Response.'}
+knitr::include_graphics("figures/01_gsva_spaghetti_ifnresponse.png")
+```
+
+```{r fig-part1-spaghetti-barrier, echo=FALSE, out.width='85%', fig.cap='Spaghetti plot for Barrier Dysfunction.'}
+knitr::include_graphics("figures/01_gsva_spaghetti_barrierdysfunction.png")
+```
+
+```{r fig-part1-spaghetti-il1, echo=FALSE, out.width='85%', fig.cap='Spaghetti plot for IL1/IL6/TNF Inflammation.'}
+knitr::include_graphics("figures/01_gsva_spaghetti_il1il6tnfinflammation.png")
+```
+
+#### Summary panels
+
+```{r fig-part1-summary, echo=FALSE, out.width='100%', fig.cap='(A) Pathway score heatmap across subjects and timepoints. (B) Proportion bar chart showing fractional pathway compositions. (C) Th-subset proportion bar — 100% stacked with labels, showing relative share of key immune pathways.'}
+knitr::include_graphics(c(
+  "figures/02_pathway_heatmap.png",
+  "figures/03_proportion_bars.png",
+  "figures/03b_th_proportion_bar.png"
+))
+```
+
+# Part 2: Latent State Discovery
+
+## Prepare Wide Format
+
+```{r wide-format, eval=FALSE}
+# Convert to wide format for latent state analysis
+score_wide <- scores_meta %>%
+  select(subject, group, time_bin, pathway, score) %>%
+  pivot_wider(names_from = pathway, values_from = score)
+
+head(score_wide[, 1:8])
+```
+
+### Expected wide-format
+
+```{r output-wide, echo=FALSE}
+wide_example <- data.frame(
+  subject = c("S1","S1","S1","S2","S2"),
+  group   = rep("LS", 5),
+  time_bin = c("BL","Month 3","Month 6","BL","Month 3"),
+  Th2_Polarization = c(0.83, 1.05, 1.28, 0.71, 0.92),
+  JAK_STAT         = c(0.41, 0.56, 0.72, 0.35, 0.48),
+  IFN_Response     = c(-0.12, 0.08, 0.22, -0.18, 0.02),
+  Barrier_Dysfunction = c(0.55, 0.68, 0.81, 0.48, 0.59),
+  stringsAsFactors = FALSE
+)
+knitr::kable(wide_example, caption = "Example wide-format data (head). Each row = one subject-timepoint; each column = one pathway score.", row.names = FALSE, digits = 2)
+```
+
+## Discover States
+
+```{r discover-states, eval=FALSE}
+# Run k-means clustering to discover latent states
+latent_result <- discover_latent_states(
+  score_wide,
+  k = 5,
+  nstart = 100,
+  seed = 193309
+)
+
+# View state assignments
+head(latent_result$latent_assignments)
+
+# View state profiles
+latent_result$state_annotation
+```
+
+### How latent state discovery works
+
+`discover_latent_states()` uses **k-means clustering** to partition the
+$N$ subject-timepoint observations (rows of `score_wide`) into $K$ discrete
+latent states based on their multivariate pathway score profiles.
+
+**Step-by-step algorithm:**
+
+1. **Input matrix**: The wide-format data $X \in \mathbb{R}^{N \times P}$
+   where each row is one subject-timepoint's $P$ pathway scores.
+
+2. **Initialisation**: $K$ centroids $\mu_1, \ldots, \mu_K \in \mathbb{R}^P$
+   are randomly selected (repeated `nstart` times to avoid poor local optima).
+
+3. **Assignment step**: Each observation $x_i$ is assigned to the nearest
+   centroid:
+   $$S_i = \arg\min_{k \in \{1,\ldots,K\}} \big\| x_i - \mu_k \big\|_2^2$$
+
+4. **Update step**: Each centroid is recomputed as the mean of all
+   observations assigned to it:
+   $$\mu_k = \frac{1}{|\mathcal{C}_k|} \sum_{i \in \mathcal{C}_k} x_i$$
+   where $\mathcal{C}_k = \{i : S_i = k\}$.
+
+5. **Convergence**: Steps 3–4 iterate until assignments stabilise or a
+   maximum iteration count is reached.
+
+6. **Annotation**: After clustering, each state is characterised by its
+   centroid profile — pathways with the highest (lowest) scores in the
+   centroid define the state's biological interpretation.
+
+**Key parameters:**
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `k` | `5` | Number of latent states (clusters) to discover |
+| `nstart` | `100` | Number of random initialisations (higher = more stable) |
+| `seed` | `193309` | Random seed for reproducibility |
+
+**Output:** A list containing `latent_assignments` (cluster membership for
+each subject-timepoint) and `state_annotation` (biological interpretation of
+each centroid profile).
+
+### Expected state assignments
+
+```{r output-states, echo=FALSE}
+# Latent state assignments
+latent_assign_example <- data.frame(
+  subject   = c("S1","S1","S1","S2","S2","S2"),
+  time_bin  = rep(c("BL","Month 3","Month 6"), 2),
+  group     = rep("LS", 6),
+  latent_state = c(2,2,3,1,2,4),
+  stringsAsFactors = FALSE
+)
+knitr::kable(latent_assign_example, caption = "Example latent state assignments (head). Each subject-timepoint is assigned to one of K=5 clusters.", row.names = FALSE)
+
+# State annotation profiles
+state_annot_example <- data.frame(
+  latent_state = 1:5,
+  dominant_pathways = c("Barrier_Repair / Cornified_Envelope",
+                         "Th2_Polarization / JAK_STAT",
+                         "IFN_Response / PRR_Sensing",
+                         "IL1_IL6_TNF / Oxidative_Stress",
+                         "Lipid_Metabolism / Matrix_Remodeling"),
+  n_subjects = c(5, 12, 8, 10, 10),
+  stringsAsFactors = FALSE
+)
+knitr::kable(state_annot_example, caption = "Example state annotation profiles. Each latent state is characterised by its top-loading pathways.", row.names = FALSE)
+```
+
+## Visualize States
+
+```{r plot-states, eval=FALSE}
+# State composition over time
+p_states <- latent_result$latent_assignments %>%
+  count(group, time_bin, latent_state) %>%
+  group_by(group, time_bin) %>%
+  mutate(pct = n / sum(n)) %>%
+  ggplot(aes(x = time_bin, y = pct, fill = latent_state)) +
+  geom_col(color = "white", linewidth = 0.2) +
+  facet_wrap(~group, ncol = 3) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Latent state composition over time")
+
+p_states
+```
+
+### Expected visualisation
+
+When run with real data, `p_states` produces a stacked bar chart showing how
+the proportion of subjects in each latent state changes over time, faceted
+by group. This reveals whether certain states emerge, persist, or decline
+over the disease course — for example, an inflammatory state dominating at
+everly timepoints in LS but not in CTL.
+
+# Part 3: Markov Transitions
+
+## Build Transition Matrix
+
+```{r markov, eval=FALSE}
+# Identify dominant pathway per subject-time
+dominant <- props %>%
+  group_by(subject, group, time_bin) %>%
+  slice_max(order_by = proportion, n = 1, with_ties = FALSE) %>%
+  select(subject, group, time_bin, dominant_pathway = pathway)
+
+# Build Markov transitions
+markov_result <- build_markov_transitions(
+  dominant,
+  time_levels = c("BL", "Month 3", "Month 6", "Month 9", "Month 12"),
+  group_levels = c("CTL", "NL", "LS")
+)
+
+# View persistence by group
+markov_result$summary_by_group
+```
+
+### Expected dominant pathway assignments
+
+```{r output-dominant, echo=FALSE}
+dominant_example <- data.frame(
+  subject   = c("S1","S1","S1","S1","S1","S2"),
+  group     = rep("LS", 6),
+  time_bin  = c("BL","Month 3","Month 6","Month 9","Month 12","BL"),
+  dominant_pathway = c("Th2_Polarization","Th2_Polarization","JAK_STAT",
+                        "IFN_Response","IFN_Response","Barrier_Dysfunction"),
+  stringsAsFactors = FALSE
+)
+knitr::kable(dominant_example, caption = "Example dominant pathway assignments (head). At each timepoint, the pathway with the highest proportion is selected as the dominant state.", row.names = FALSE)
+```
+
+### Markov transition model
+
+For each subject at each timepoint, the dominant pathway is the state with the
+highest proportion:
+
+$$
+S_{i,t} = \arg\max_j \big(p_{i,j,t}\big)
+$$
+
+Transitions between consecutive timepoints follow a first-order Markov chain.
+The empirical transition probability from state $u$ to $v$ within group $g$
+at interval $t \to t+1$ is:
+
+$$
+P_{g,t}\big(S_{i,t+1}=v \mid S_{i,t}=u\big) =
+\frac{\sum_{i \in g} \mathbb{I}\big(S_{i,t}=u \land S_{i,t+1}=v\big)}
+     {\sum_{i \in g} \mathbb{I}\big(S_{i,t}=u\big)}
+$$
+
+### Expected output
+
+```{r output-markov, echo=FALSE}
+markov_example <- data.frame(
+  group      = rep(c("CTL","LS","NL"), each = 2),
+  interval   = rep(c("BL -> Month 3","Month 3 -> Month 6"), 3),
+  n_transitions = c(15,14,14,13,15,14),
+  entropy    = c(1.82, 1.75, 2.04, 2.11, 1.68, 1.71),
+  persistence = c(0.42, 0.38, 0.28, 0.24, 0.45, 0.41),
+  stringsAsFactors = FALSE
+)
+knitr::kable(markov_example, caption = "Example Markov transition summary by group and interval. Lower persistence indicates more dynamic state switching.", digits = 2)
+```
+
+### How dominant pathway tracking works
+
+The alluvial diagram and frequency bar chart track **which pathway is dominant**
+at each timepoint — a simpler binary abstraction than the full Markov chain.
+
+**Step 1 — Identify the dominant pathway.** For each subject at each
+timepoint, the pathway with the highest proportion is selected:
+
+$$S_{i,t} = \arg\max_j \big(p_{i,j,t}\big)$$
+
+This collapses the full $P$-dimensional proportion vector into a single
+categorical label per subject-time.
+
+**Step 2 — Frequency bar chart.** Within each group and timepoint, count
+how many subjects have each dominant pathway, then divide by the total:
+
+$$\text{Freq}_{g,t}(j) = \frac{\sum_{i \in g} \mathbb{I}(S_{i,t} = j)}
+                                {|\{i \in g\}|}$$
+
+The result is shown as a stacked bar chart (Figure 5B) with percent labels
+on segments ≥ 5%.
+
+**Step 3 — Alluvial flow diagram.** The same $S_{i,t}$ labels are arranged
+into wide format (one column per timepoint). The `ggalluvial` package draws
+flow bands connecting a subject's dominant pathway across consecutive
+timepoints, revealing whether subjects stay in the same dominant state or
+switch — and if they switch, *to which pathway*.
+
+The alluvial (Figure 5A) shows **individual-level flows**, while the Markov
+transition area plot (Figure 4) shows **aggregate transition probabilities**
+derived from the empirical Markov chain formula above.
+
+### Example output figures
+
+```{r fig-part3, echo=FALSE, out.width='100%', fig.cap='Dominant pathway and transition visualisations. (A) Markov transition area plot — aggregate persistence vs. switching probabilities. (B) Alluvial (Sankey) diagram — individual-level dominant pathway flows across timepoints. (C) Dominant pathway frequency bar chart — % of subjects per pathway at each timepoint.'}
+knitr::include_graphics(c(
+  "figures/04_transition_area.png",
+  "figures/05_dominant_pathway_alluvial.png",
+  "figures/05b_dominant_pathway_bar.png"
+))
+```
+
+## Permutation Test
+
+The permutation test assesses whether **two groups have significantly
+different Markov transition structures** — i.e., whether the pattern of
+state-to-state transitions in LS differs from NL beyond what would be
+expected by chance.
+
+### How it works
+
+**Step 1 — Observed distance:** Compute a distance metric $D_{\text{obs}}$
+(e.g., Frobenius norm) between the transition matrices of groups $a$ and $b$:
+
+$$D_{\text{obs}} = \big\| \mathbf{P}^{(a)} - \mathbf{P}^{(b)} \big\|_F$$
+
+**Step 2 — Null distribution:** Randomly shuffle the group labels across
+subjects $n_{\text{perm}}$ times (default 1000), recomputing the distance
+$D_{\text{perm}}^{(r)}$ for each permutation $r$.
+
+**Step 3 — P-value:** The empirical $p$-value is the proportion of permuted
+distances that equal or exceed the observed distance:
+
+$$p = \frac{1}{n_{\text{perm}}} \sum_{r=1}^{n_{\text{perm}}}
+     \mathbb{I}\big(D_{\text{perm}}^{(r)} \geq D_{\text{obs}}\big)$$
+
+A small $p$-value (e.g., $< 0.05$) indicates that the two groups have
+genuinely different transition dynamics that cannot be explained by random
+subject-to-subject variation.
+
+```{r markov-test, eval=FALSE}
+# Test if LS and NL have different transition structures
+perm_result <- permutation_test_markov(
+  markov_result$transition_df,
+  group_a = "LS",
+  group_b = "NL",
+  n_perm = 1000
+)
+
+perm_result
+```
+
+# Part 4: Ridge Transition Model
+
+The ridge transition model fits a vector autoregression VAR(1) with an $L_2$
+penalty. Let $Y_{i,\cdot,t} \in \mathbb{R}^{1 \times P}$ be the pathway score
+vector for subject $i$ at time $t$. The coefficient matrix
+$W \in \mathbb{R}^{P \times P}$ is estimated by minimising the penalised
+residual sum of squares:
+
+$$
+\hat{W} = \arg\min_W \;
+\sum_{i,t} \big\| Y_{i,\cdot,t+1} - Y_{i,\cdot,t}\,W \big\|_2^2
+\;+\; \lambda\,\|W\|_2^2
+$$
+
+where $\lambda = 5$ is the regularisation strength. The entry $W_{k,j}$
+quantifies how pathway $k$ at time $t$ predicts pathway $j$ at time $t+1$.
+
+## Create Transition Pairs
+
+```{r transition-pairs, eval=FALSE}
+# Create paired observations for consecutive timepoints
+transition_pairs <- make_transition_pairs(
+  score_wide,
+  pathway_levels = setdiff(colnames(score_wide),
+                           c("subject", "group", "time_bin")),
+  time_levels = c("BL", "Month 3", "Month 6", "Month 9", "Month 12")
+)
+
+nrow(transition_pairs)
+```
+
+## Fit Ridge Model
+
+```{r ridge, eval=FALSE}
+# Fit ridge regression transition model
+ridge_result <- fit_ridge_transition(
+  transition_pairs,
+  pathway_levels = setdiff(colnames(score_wide),
+                            c("subject", "group", "time_bin")),
+  lambda = 5
+)
+
+# Overall R-squared
+ridge_result$overall_r2
+
+# Top transitions
+head(ridge_result$coef_long, 15)
+```
+
+### Expected output
+
+```{r output-ridge, echo=FALSE}
+ridge_example <- data.frame(
+  from   = c("Th2_Polarization","JAK_STAT","JAK_STAT","IFN_Response","IFN_Response",
+             "Barrier_Dysfunction","Barrier_Dysfunction","Lipid_Metabolism"),
+  to     = c("JAK_STAT","Type2_Cytokine_Signaling","Th2_Polarization","JAK_STAT",
+             "PRR_Sensing","Cornified_Envelope","Barrier_Repair","Barrier_Dysfunction"),
+  coefficient = c(0.42, 0.38, -0.15, 0.33, 0.29, 0.31, -0.18, -0.26),
+  stringsAsFactors = FALSE
+)
+knitr::kable(ridge_example, caption = "Example ridge transition coefficients (top 8 edges). Positive = pathway from at t increases pathway to at t+1.", digits = 2)
+```
+
+## Visualize Network
+
+```{r ridge-network, eval=FALSE}
+# Plot transition network
+plot_transition_network(
+  ridge_result$coefficients,
+  threshold = 0.1,
+  n_edges = 50
+)
+```
+
+### Example output figure
+
+```{r fig-part4, echo=FALSE, out.width='85%', fig.cap='Ridge-penalised VAR(1) transition network. Red edges = positive influence (pathway u at t increases pathway v at t+1); blue edges = negative influence. Edge thickness ∝ |W_{u,v}|. Only edges with |weight| > 0.08 are shown.'}
+knitr::include_graphics("figures/06_ridge_transition_network.png")
+```
+
+# Part 5: Mixed-Effects Models
+
+Mixed-effects models account for the longitudinal structure of the data by
+modelling both **fixed effects** (population-level trends shared across
+subjects) and **random effects** (subject-specific deviations).
+
+## Model specification
+
+For each pathway $j$, the linear mixed-effects model is:
+
+$$
+Y_{i,j,t} = \underbrace{\beta_0 + \beta_1 \cdot t + \beta_2 \cdot g(i) + \beta_3 \cdot t \times g(i)}_{\text{fixed effects}}
+            \;+\; \underbrace{u_i}_{\text{random intercept}}
+            \;+\; \epsilon_{i,j,t}
+$$
+
+where:
+- Fixed effects capture the overall group-specific linear trajectory
+- $u_i \sim \mathcal{N}(0, \sigma_u^2)$ is a subject-level random intercept
+  that accounts for within-subject correlation across repeated measures
+- $\epsilon_{i,j,t} \sim \mathcal{N}(0, \sigma_\epsilon^2)$ is residual error
+- The interaction term $t \times g(i)$ tests whether the time slope differs
+  between groups
+
+The model is fitted via restricted maximum likelihood (REML) using `lme4`.
+Parameters $(\beta, \sigma_u, \sigma_\epsilon)$ are estimated by Newton-type
+optimisation of the profiled log-likelihood. P-values for fixed effects are
+computed using Satterthwaite's approximation for degrees of freedom and
+adjusted for multiple testing across pathways via the Benjamini–Hochberg
+false discovery rate (FDR).
+
+**Key parameters:**
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `formula` | `score ~ time_num * group + (1 \| subject)` | Model formula: `*` includes main effects + interaction |
+| `method` | `"REML"` | Restricted maximum likelihood (default for `lme4`) |
+
+## Fit LME
+
+```{r lme, eval=FALSE}
+# Fit mixed-effects models for all pathways
+mixed_results <- fit_pathway_lme(
+  scores_meta,
+  formula = score ~ time_num * group + (1 | subject)
+)
+
+# View significant results
+mixed_results %>%
+  filter(p_adj < 0.1) %>%
+  arrange(p_adj) %>%
+  head(20)
+```
+
+### Expected mixed-effects results
+
+```{r output-lme, echo=FALSE}
+lme_example <- data.frame(
+  pathway = c("Th2_Polarization","JAK_STAT","IFN_Response","Barrier_Dysfunction",
+              "IL1_IL6_TNF","Lipid_Metabolism","Cornified_Envelope"),
+  term    = rep("time_num:groupLS", 7),
+  estimate = c(0.055, 0.035, 0.025, 0.020, 0.018, -0.015, -0.020),
+  p_adj   = c(0.001, 0.002, 0.004, 0.008, 0.011, 0.024, 0.031),
+  stringsAsFactors = FALSE
+)
+knitr::kable(lme_example, caption = "Example significant mixed-effects terms (FDR < 0.1). The time×group interaction tests whether the LS trajectory slope differs from CTL.", row.names = FALSE, digits = 3)
+```
+
+## Test Trajectory Differences
+
+`test_pathway_trajectories()` extracts **pairwise contrasts** between group
+slopes from the fitted mixed-effects models to identify which pathways show
+divergent trajectories.
+
+### How contrasts are computed
+
+For each pathway $j$ and each pair of groups $(a, b)$, the function tests
+the null hypothesis that the two groups share the same time slope:
+
+$$
+H_0: \beta_{3,a} - \beta_{3,b} = 0
+$$
+
+The estimate is the difference in the `time_num:group` interaction
+coefficient between groups $a$ and $b$ (e.g., $\beta_{3,\text{LS}} - \beta_{3,\text{CTL}}$).
+A Wald $t$-test with Satterthwaite degrees of freedom is used, and
+$p$-values are FDR-adjusted across all pathway × contrast combinations.
+
+**Interpretation:** A significant positive estimate for `LS_vs_CTL` means
+the LS group's pathway score changes faster (or in a more positive direction)
+over time than CTL. A negative estimate indicates the pathway declines faster
+in LS.
+
+```{r trajectories, eval=FALSE}
+# Extract trajectory differences
+traj_diffs <- test_pathway_trajectories(mixed_results)
+
+# View LS vs CTL differences
+traj_diffs %>%
+  select(pathway, starts_with("LS_")) %>%
+  arrange(LS_vs_CTL_p_adj) %>%
+  head(15)
+```
+
+### Expected trajectory differences
+
+```{r output-traj, echo=FALSE}
+traj_example <- data.frame(
+  pathway = c("Th2_Polarization","JAK_STAT","IFN_Response","Barrier_Dysfunction",
+              "IL1_IL6_TNF","Type2_Cytokine","Lipid_Metabolism"),
+  LS_vs_CTL_estimate = c(0.165, 0.105, 0.075, 0.060, 0.054, 0.036, -0.045),
+  LS_vs_CTL_p_adj    = c(0.001, 0.003, 0.007, 0.012, 0.018, 0.025, 0.038),
+  NL_vs_CTL_estimate = c(0.045, 0.030, 0.020, 0.018, 0.015, 0.012, -0.015),
+  NL_vs_CTL_p_adj    = c(0.042, 0.058, 0.081, 0.095, 0.112, 0.145, 0.168),
+  stringsAsFactors = FALSE
+)
+knitr::kable(traj_example, caption = "Example trajectory difference tests (LS vs CTL, NL vs CTL). Significant differences (FDR < 0.1) indicate that the disease group's trajectory diverges from controls.", row.names = FALSE, digits = 3)
+```
+
+# Part 6: Optimal Transport
+
+Optimal transport quantifies how much the distribution of pathway activity
+shifts between timepoints. Two formulations are provided:
+
+**Total Variation (TV) distance** — a fast, non-parametric measure of
+distributional change between proportion vectors $P$ (at time $t$) and
+$Q$ (at $t+1$):
+
+$$
+\mathrm{TV}(P, Q) = \frac{1}{2} \sum_{k=1}^{P} \big|P_k - Q_k\big|
+$$
+
+**Entropy-regularised OT (Sinkhorn distance)** — incorporates a biological
+cost matrix $M_{u,v}$ that penalises transitions between dissimilar pathway
+categories:
+
+$$
+W_\varepsilon(P, Q) = \min_{\pi} \;
+\sum_{u,v} \pi_{u,v}\,M_{u,v} \;-\; \varepsilon\,H(\pi)
+$$
+
+subject to row/column marginal constraints matching $P$ and $Q$, where
+$H(\pi) = -\sum_{u,v} \pi_{u,v}\log\pi_{u,v}$ is the entropy of the
+transport plan and $\varepsilon$ controls the regularisation strength.
+
+## Compute Distribution Shifts
+
+```{r ot, eval=FALSE}
+# Simple total variation distance (fast proxy for full OT)
+ot_shifts <- compute_ot_distribution_shift(
+  props,
+  time_levels = c("BL", "Month 3", "Month 6", "Month 9", "Month 12"),
+  group_levels = c("CTL", "NL", "LS")
+)
+
+ot_shifts
+```
+
+### Expected TV distribution shifts
+
+```{r output-tv, echo=FALSE}
+tv_example <- data.frame(
+  group    = rep(c("CTL","NL","LS"), each = 4),
+  interval = rep(c("BL -> Month 3","Month 3 -> Month 6","Month 6 -> Month 9","Month 9 -> Month 12"), 3),
+  total_variation = c(0.18, 0.15, 0.12, 0.10,
+                      0.25, 0.22, 0.18, 0.14,
+                      0.42, 0.38, 0.32, 0.28),
+  stringsAsFactors = FALSE
+)
+knitr::kable(tv_example, caption = "Example TV distribution shift output. Each row is one group × interval. Higher values indicate larger distributional change between consecutive timepoints.", row.names = FALSE, digits = 2)
+```
+
+## Biology-Aware OT
+
+```{r bio-ot, eval=FALSE}
+# Build biology-aware cost matrix
+cost_mat <- build_biology_cost_matrix(names(all_sets))
+
+# Compute full OT with Sinkhorn algorithm
+ot_full <- compute_longitudinal_ot(
+  props,
+  time_levels = c("BL", "Month 3", "Month 6", "Month 9", "Month 12"),
+  group_levels = c("CTL", "NL", "LS"),
+  cost_matrix = cost_mat,
+  epsilon = 0.01
+)
+
+ot_full
+```
+
+### Expected full OT output
+
+```{r output-ot-full, echo=FALSE}
+ot_full_example <- data.frame(
+  group    = rep(c("CTL","NL","LS"), each = 4),
+  interval = rep(c("BL -> Month 3","Month 3 -> Month 6","Month 6 -> Month 9","Month 9 -> Month 12"), 3),
+  ot_cost       = c(0.62, 0.54, 0.45, 0.38, 0.88, 0.79, 0.65, 0.52, 1.48, 1.35, 1.12, 0.95),
+  n_transport   = c(8, 6, 5, 4, 10, 8, 6, 5, 15, 12, 9, 7),
+  epsilon       = rep(0.01, 12),
+  stringsAsFactors = FALSE
+)
+knitr::kable(ot_full_example, caption = "Example full OT (Sinkhorn) output. Includes OT cost, number of non-zero transport edges, and the regularisation parameter epsilon. Compare with the TV shifts above — OT costs incorporate biological distance penalties.", row.names = FALSE, digits = 2)
+```
+
+### Example output figures
+
+```{r fig-part6, echo=FALSE, out.width='100%', fig.cap='Optimal transport visualisations. (A) Total variation (TV) distribution shift between consecutive timepoints. (B) Biology-aware Sinkhorn OT cost, penalising transitions between dissimilar pathway categories.'}
+knitr::include_graphics(c(
+  "figures/10_distribution_shift_bars.png",
+  "figures/11_biology_aware_ot_cost.png"
+))
+```
+
+# Summary
+
+This vignette demonstrated the **core** `latentPathR` pipeline:
+
+| Function | Purpose | Key formula |
+|----------|---------|-------------|
+| `score_gene_sets()` | Pathway enrichment scoring | GSVA / z-score |
+| `compute_pathway_proportions()` | Non-negative proportion transform | $p_{i,j,t} = \frac{\max(0,Y_{i,j,t}-c)}{\sum_k\max(0,Y_{i,k,t}-c)}$ |
+| `discover_latent_states()` | K-means clustering of pathway profiles | — |
+| `build_markov_transitions()` | First-order Markov chain | $P_{g,t}(v\mid u) = \frac{\sum_{i\in g}\mathbb{I}(S_{i,t}=u\land S_{i,t+1}=v)}{\sum_{i\in g}\mathbb{I}(S_{i,t}=u)}$ |
+| `fit_ridge_transition()` | Ridge-penalised VAR(1) | $\hat{W} = \arg\min_W \sum\|Y_{t+1}-Y_tW\|_2^2 + \lambda\|W\|_2^2$ |
+| `fit_pathway_lme()` | Linear mixed-effects models | — |
+| `compute_ot_distribution_shift()` | Total variation distance | $\mathrm{TV}(P,Q) = \frac{1}{2}\sum|P_k-Q_k|$ |
+| `compute_longitudinal_ot()` | Sinkhorn OT | $W_\varepsilon(P,Q) = \min_\pi\sum\pi_{u,v}M_{u,v} - \varepsilon H(\pi)$ |
+
+Each analysis function has a corresponding `plot_*()` function for visualisation.
+
+For **advanced methods** (sparse VAR with Elastic Net, PCA trajectory mapping,
+GAM non-linear modelling, functional PCA, lagged panel autoregression, latent
+factor models (NMF/FA/MOFA+/VAE), pathway crosstalk networks, random walk with
+restart, differential topology, permutation-based FDR, extended mixed models,
+Cox survival analysis, and sophisticated visualisations including UMAP
+landscapes, chord diagrams, and 3D latent space), see the companion vignette:
+`vignette("latentPathR_advanced", package = "latentPathR")`.
+
+# Session Information
+
+```{r session-info}
+sessionInfo()
+```

@@ -1,0 +1,45 @@
+# R package build artifacts
+*.tar.gz
+*.Rcheck/
+
+# Generated R output
+.Rhistory
+.RData
+.Ruserdata
+
+# Compiled vignette HTML (keep .Rmd, .css, header.html, and figures/)
+vignettes/gse193309_tutorial.html
+vignettes/latentPathR_advanced.html
+vignettes/vignettes.html
+
+# Build logs
+build_log.txt
+
+# Generated output directories
+outputs/
+plots/
+
+# Large raw data files (keep the .R scripts)
+data-raw/*.rds
+data-raw/*.RData
+data-raw/*.Rda
+
+# Dev/scratch scripts at root
+_build.R
+_final.R
+_finish.R
+_rebuild.R
+_rebuild_full.R
+_v.R
+_vignettes.R
+b.R
+demo_run.R
+demo_generate_plots.R
+
+# Design/internal planning docs (not package source)
+ADDITIONS_DESIGN.md
+LATENT_PATH_DESIGN.md
+ISSUE_ROADMAP.md
+ROADMAP.md
+SUMMARY.md
+session_handoff.md

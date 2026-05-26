@@ -1,0 +1,45 @@
+name: Feature Extension
+description: Add a new roadmap-scoped feature or biological overlay layer.
+title: "[Feature] "
+labels:
+  - feature
+body:
+  - type: input
+    id: roadmap_id
+    attributes:
+      label: Roadmap ID
+      description: Reference the task number from ROADMAP.md.
+      placeholder: "9"
+    validations:
+      required: true
+  - type: dropdown
+    id: phase
+    attributes:
+      label: Phase
+      options:
+        - Phase 3: Generalize Beyond AD-Specific Defaults
+        - Phase 4: Add Conservative Biological Overlay Layers
+        - Phase 5: Optional Exploratory Research Modules
+    validations:
+      required: true
+  - type: textarea
+    id: scientific_frame
+    attributes:
+      label: Scientific Framing
+      description: State the intended interpretation and any non-causal or exploratory limits.
+    validations:
+      required: true
+  - type: textarea
+    id: implementation_scope
+    attributes:
+      label: Implementation Scope
+      description: Specify code changes, optional dependencies, and documentation updates.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Define what must exist for the feature to be considered complete.
+    validations:
+      required: true

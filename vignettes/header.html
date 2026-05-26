@@ -1,0 +1,100 @@
+<!-- lightbox zoom for vignette figures -->
+<style>
+/* --- Click-to-zoom image styles -------------------------------------- */
+.figure img, img.figure-img, .zoomable {
+  cursor: zoom-in;
+  transition: box-shadow 0.2s ease;
+}
+.figure img:hover, img.figure-img:hover, .zoomable:hover {
+  box-shadow: 0 4px 16px rgba(15, 52, 96, 0.25);
+}
+
+/* Lightbox overlay */
+#latent-lightbox {
+  display: none;
+  position: fixed;
+  top: 0; left: 0;
+  width: 100vw; height: 100vh;
+  background: rgba(0, 0, 0, 0.88);
+  z-index: 9999;
+  cursor: zoom-out;
+  justify-content: center;
+  align-items: center;
+  animation: lbFadeIn 0.2s ease;
+}
+#latent-lightbox.active { display: flex; }
+#latent-lightbox img {
+  max-width: 94vw;
+  max-height: 94vh;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+  animation: lbZoomIn 0.25s ease;
+}
+#latent-lightbox .lb-close {
+  position: absolute;
+  top: 16px; right: 24px;
+  color: #fff;
+  font-size: 36px;
+  font-weight: 300;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 0.15s;
+  user-select: none;
+}
+#latent-lightbox .lb-close:hover { opacity: 1; }
+#latent-lightbox .lb-caption {
+  position: absolute;
+  bottom: 16px; left: 50%;
+  transform: translateX(-50%);
+  color: #ccc;
+  font-size: 13px;
+  max-width: 80vw;
+  text-align: center;
+}
+@keyframes lbFadeIn  { from { opacity: 0; } to { opacity: 1; } }
+@keyframes lbZoomIn { from { transform: scale(0.92); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+</style>
+
+<div id="latent-lightbox">
+  <span class="lb-close" title="Close (Esc)">&times;</span>
+  <img src="" alt="" />
+  <div class="lb-caption"></div>
+</div>
+
+<script>
+(function() {
+  var lb = document.getElementById('latent-lightbox');
+  var img = lb.querySelector('img');
+  var cap = lb.querySelector('.lb-caption');
+  var close = lb.querySelector('.lb-close');
+
+  function open(src, caption) {
+    img.src = src;
+    cap.textContent = caption || '';
+    lb.classList.add('active');
+    document.body.style.overflow = 'hidden';
+  }
+  function shut() {
+    lb.classList.remove('active');
+    document.body.style.overflow = '';
+    img.src = '';
+  }
+
+  // Attach click handlers to all figure images
+  document.addEventListener('click', function(e) {
+    var el = e.target;
+    // Only zoom images inside figure containers or with zoomable class
+    if (el.tagName === 'IMG' && (el.closest('.figure') || el.classList.contains('zoomable'))) {
+      e.preventDefault();
+      var figcap = el.closest('.figure') ? el.closest('.figure').querySelector('.caption, figcaption') : null;
+      var caption = figcap ? figcap.textContent.trim() : (el.alt || '');
+      open(el.src, caption);
+    }
+  });
+
+  close.addEventListener('click', shut);
+  lb.addEventListener('click', function(e) { if (e.target === lb) shut(); });
+  document.addEventListener('keydown', function(e) { if (e.key === 'Escape') shut(); });
+})();
+</script>

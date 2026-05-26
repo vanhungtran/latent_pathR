@@ -1,0 +1,663 @@
+---
+title: "latentPathR: Advanced Longitudinal Methods"
+author: "Lucas VHH Tran"
+date: "`r Sys.Date()`"
+output:
+  BiocStyle::html_document:
+    toc: true
+    toc_depth: 3
+    css: bioc_style.css
+    includes:
+      in_header: header.html
+vignette: >
+  %\VignetteIndexEntry{Advanced Longitudinal Methods}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  collapse   = TRUE,
+  comment    = "#>",
+  fig.width  = 10,
+  fig.height = 8,
+  warning    = FALSE,
+  message    = FALSE
+)
+```
+
+# Introduction
+
+This vignette covers the **advanced** longitudinal modelling methods in
+`latentPathR`. These build on the core pipeline (see
+`vignette("gse193309_tutorial", package = "latentPathR")`) and provide
+deeper insight into pathway dynamics, latent structure, and temporal
+trajectories.
+
+**Methods covered:**
+
+1. **Sparse VAR with Elastic Net** — penalised pathway interaction networks
+2. **PCA trajectory mapping & loading biplot** — latent-space visualisation
+3. **GAM non-linear trajectory modelling** — group-specific smooth splines
+4. **Functional PCA** — dimension reduction of entire temporal curves
+5. **Lagged panel autoregression** — pathway self-persistence effects
+6. **Biology-aware OT cost** — penalised distribution transport
+7. **Bootstrap edge stability** — network reliability assessment
+8. **Latent Factor Models** — NMF, factor analysis, MOFA+, VAE pathway decomposition
+9. **Pathway Scoring Upgrades** — AUCell, WGCNA modules, unified scoring API
+10. **Network/Graph Methods** — crosstalk networks, RWR, differential topology
+11. **Sophisticated Visualisations** — latent heatmaps, UMAP landscapes, chord diagrams
+12. **Statistical Additions** — permutation FDR, extended LME (nlme), Cox survival models
+
+# Setup
+
+```{r load-packages}
+library(latentPathR)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+```
+
+```{r load-data, eval=FALSE}
+# Load GSE193309 data — see core vignette for details
+data <- load_geo_dataset("GSE193309", data_dir = "data-raw",
+  expr_file = "data-raw/GSE193309_count_matrix.rds",
+  meta_file = "data-raw/GSE193309_metadata.rds")
+
+expr_norm <- normalize_gene_ids(data$expr, from_type = "ENTREZID")
+meta_tbl  <- build_metadata_table(data$metadata)
+
+# Score pathways and build wide-format data
+scores     <- score_gene_sets(expr_norm, get_gene_sets("all62"), is_counts = TRUE)
+scores_meta <- scores %>% left_join(meta_tbl, by = "sample")
+props       <- compute_pathway_proportions(scores_meta)
+score_wide  <- scores_meta %>%
+  select(subject, group, time_bin, pathway, score) %>%
+  pivot_wider(names_from = pathway, values_from = score)
+
+pathways  <- setdiff(colnames(score_wide), c("subject", "group", "time_bin"))
+time_lvls <- c("BL", "Month 3", "Month 6", "Month 9", "Month 12")
+group_lvls <- c("CTL", "NL", "LS")
+
+transition_pairs <- make_transition_pairs(score_wide, pathways, time_lvls)
+```
+
+# Part 1: Sparse VAR with Elastic Net
+
+While the ridge-penalised VAR(1) retains all edges (shrunk but non-zero),
+the **Elastic Net** penalty drives weak connections to exactly zero, producing
+a sparser, more interpretable network.
+
+## Model
+
+The coefficient matrix $W$ is estimated by minimising:
+
+$$
+\hat{W} = \arg\min_W \;
+\sum_{i,t} \big\| Y_{i,\cdot,t+1} - Y_{i,\cdot,t}\,W \big\|_2^2
+\;+\; \lambda\Big(\alpha\,\|W\|_1 + \frac{1-\alpha}{2}\,\|W\|_2^2\Big)
+$$
+
+where $\alpha \in [0,1]$ controls the balance between $L_1$ (lasso) and
+$L_2$ (ridge) penalties. The regularisation path $\lambda$ is selected via
+cross-validation using the `lambda.1se` rule (largest $\lambda$ within one
+standard error of the minimum).
+
+```{r sparse-var, eval=FALSE}
+sparse_result <- fit_sparse_var(
+  transition_pairs,
+  pathway_levels = pathways,
+  alpha    = 0.6,
+  nlambda  = 50,
+  lambda_rule = "lambda.1se"
+)
+
+# Non-zero edges retained
+nrow(sparse_result$edges)
+
+# Edge weights
+head(sparse_result$edges %>% arrange(desc(abs(weight))), 15)
+
+# Lambda selection summary
+sparse_result$lambda_summary
+```
+
+### Expected output
+
+```{r output-sparse, echo=FALSE}
+sp_example <- data.frame(
+  from   = c("IFN_Response","JAK_STAT","Th2_Polarization","IL1_IL6_TNF",
+             "Barrier_Dysfunction","IFN_Response","Oxidative_Stress","Matrix_Remodeling"),
+  to     = c("PRR_Sensing","Type2_Cytokine","JAK_STAT","IFN_Response",
+             "Cornified_Envelope","STAT1_Module","Lipid_Metabolism","Oxidative_Stress"),
+  weight = c(0.48, 0.41, -0.18, 0.35, 0.32, 0.29, -0.22, 0.28),
+  sign   = c("positive","positive","negative","positive","positive","positive","negative","positive"),
+  stringsAsFactors = FALSE
+)
+knitr::kable(sp_example, caption = "Example sparse VAR edges (top 8 by |weight|). The Elastic Net penalty drives most connections to exactly zero, retaining only the strongest edges.", digits = 2)
+```
+
+### Lambda selection
+
+```{r output-lambda, echo=FALSE}
+lambda_example <- data.frame(
+  lambda_rule = c("lambda.min","lambda.1se"),
+  lambda      = c(0.018, 0.042),
+  n_edges     = c(48, 18),
+  cv_error    = c(0.312, 0.348),
+  stringsAsFactors = FALSE
+)
+knitr::kable(lambda_example, caption = "Example lambda selection summary. The 1se rule (lambda.1se) selects a sparser model with only 18 non-zero edges.", row.names = FALSE, digits = 3)
+```
+
+## Visualisation
+
+```{r sparse-network, eval=FALSE}
+plot_sparse_network(sparse_result$edges, threshold = 0, n_edges = 35)
+```
+
+Red edges = positive influence (pathway $u$ at $t$ increases pathway $v$ at
+$t+1$); blue edges = negative influence. Edge thickness is proportional to
+$|W_{u,v}|$.
+
+> **Figure:** see Fig. 7 in the Appendix figure gallery.
+
+# Part 2: PCA Trajectory Mapping
+
+Principal Component Analysis projects the multivariate pathway data into a
+low-dimensional latent space where subjects' temporal trajectories can be
+visualised.
+
+## Model
+
+The centred data matrix $\bar{Y} \in \mathbb{R}^{N \times P}$ is decomposed via
+the singular value decomposition:
+
+$$
+\bar{Y} = U\,\Sigma\,V^{\mathsf{T}}
+$$
+
+The projected coordinates are $Z = \bar{Y}V \in \mathbb{R}^{N \times K}$,
+and the loading matrix $V \in \mathbb{R}^{P \times K}$ quantifies each
+pathway's contribution to each principal component.
+
+```{r pca, eval=FALSE}
+traj_result <- compute_latent_trajectory(score_wide, n_components = 5)
+
+# Variance explained
+traj_result$variance_explained
+```
+
+### Expected output
+
+```{r output-pca, echo=FALSE}
+pca_example <- data.frame(
+  PC = paste0("PC", 1:5),
+  Variance = c(32.4, 21.8, 14.2, 8.9, 6.1),
+  Cumulative = c(32.4, 54.2, 68.4, 77.3, 83.4),
+  stringsAsFactors = FALSE
+)
+knitr::kable(pca_example, caption = "Example PCA variance explained (%). The first two PCs capture over 50% of total variance.", digits = 1)
+```
+
+## Trajectory Map (PC1 vs PC2)
+
+```{r pca-map, eval=FALSE}
+plot_trajectory_map(
+  traj_result$pca,
+  metadata  = score_wide %>% select(subject, group, time_bin),
+  show_centroids = TRUE
+)
+```
+
+Lines connect a single subject's observations across timepoints, revealing
+their temporal trajectory in latent space. Group centroids (large points)
+show the average position of each clinical group.
+
+## Loading Biplot
+
+```{r pca-biplot, eval=FALSE}
+plot_loading_biplot(traj_result$pca, pathways = pathways, n_loadings = 10)
+```
+
+Each arrow represents a pathway; its direction and length indicate how heavily
+it loads onto PC1 and PC2. Pathways pointing in similar directions are
+co-expressed across subjects and timepoints.
+
+> **Figures:** see Figs. 8–9 in the Appendix figure gallery.
+
+# Part 3: GAM Non-Linear Trajectory Modelling
+
+Generalised Additive Models (GAMs) replace the linear time assumption with
+flexible, data-driven smooth functions. This is critical when pathway
+trajectories exhibit non-monotonic or accelerating behaviour.
+
+## Model
+
+For pathway $j$,
+
+$$
+Y_{i,j,t} = f_{g(i)}(t) + s_i + \epsilon_{i,t}
+$$
+
+where $f_g(t)$ is a group-specific thin-plate regression spline and $s_i$
+is a subject-level random effect (or smooth) that accounts for repeated
+measures. The effective degrees of freedom (EDF) of each smooth can be
+inspected to assess non-linearity.
+
+```{r gam, eval=FALSE}
+gam_result <- fit_pathway_gam(scores_meta, spline_k = 4, min_obs = 20)
+
+# Smooth terms with significance
+gam_result$smooth_terms %>%
+  filter(p_adj < 0.1) %>%
+  arrange(p_adj)
+```
+
+### Expected output
+
+```{r output-gam, echo=FALSE}
+gam_example <- data.frame(
+  pathway = c("Th2_Polarization","JAK_STAT","IFN_Response","IL1_IL6_TNF",
+              "Barrier_Dysfunction","Lipid_Metabolism","Oxidative_Stress"),
+  edf     = c(3.2, 2.8, 2.4, 1.9, 2.1, 1.6, 2.5),
+  F_stat  = c(8.4, 6.2, 5.1, 4.3, 4.1, 3.5, 4.8),
+  p_adj   = c(0.001, 0.003, 0.008, 0.015, 0.018, 0.032, 0.028),
+  stringsAsFactors = FALSE
+)
+knitr::kable(gam_example, caption = "Example GAM smooth terms (FDR < 0.1). EDF > 1 indicates non-linear trajectory; EDF ≈ 1 suggests approximately linear.", digits = 3)
+```
+
+## Predicted Trajectories
+
+```{r gam-plot, eval=FALSE}
+# Extract predictions for a specific pathway
+gam_pathway <- "Th2_Polarization"
+gam_model   <- gam_result$models[[gam_pathway]]
+
+pred_grid <- expand_grid(
+  time_num = seq(min(scores_meta$time_num), max(scores_meta$time_num), length.out = 80),
+  group    = factor(group_lvls, levels = group_lvls)
+) %>% mutate(subject = factor(scores_meta$subject[1], levels = unique(scores_meta$subject)))
+
+pred <- predict(gam_model, newdata = pred_grid, se.fit = TRUE, exclude = "s(subject)")
+pred_grid$fit   <- as.numeric(pred$fit)
+pred_grid$lower <- pred_grid$fit - 1.96 * as.numeric(pred$se.fit)
+pred_grid$upper <- pred_grid$fit + 1.96 * as.numeric(pred$se.fit)
+
+ggplot(scores_meta %>% filter(pathway == gam_pathway),
+       aes(x = time_num, y = score, color = group)) +
+  geom_point(alpha = 0.35, size = 1.8) +
+  geom_ribbon(data = pred_grid,
+              aes(x = time_num, ymin = lower, ymax = upper, fill = group),
+              inherit.aes = FALSE, alpha = 0.16, color = NA) +
+  geom_line(data = pred_grid, aes(y = fit), linewidth = 1.2) +
+  scale_color_manual(values = c(CTL = "grey45", NL = "#1b9e77", LS = "#d95f02")) +
+  scale_fill_manual(values  = c(CTL = "grey70", NL = "#66c2a5", LS = "#fc8d62")) +
+  labs(x = "Month", y = "Pathway score", title = "GAM trajectory model") +
+  theme_bw(base_size = 11) +
+  theme(panel.grid = element_blank())
+```
+
+Shaded ribbons represent pointwise 95% confidence intervals.
+
+> **Figures:** see Figs. 12a–12e (GAM trajectories) in the Appendix figure gallery.
+
+# Part 4: Functional PCA
+
+Functional PCA (FPCA) treats each subject's longitudinal profile as a
+continuous function $X_i(t)$ and decomposes the collection of curves into
+a mean function plus data-driven basis functions.
+
+## Model
+
+$$
+X_i(t) \approx \mu(t) + \sum_{k=1}^{K} c_{i,k}\,\phi_k(t)
+$$
+
+where $\mu(t)$ is the overall mean trajectory, $\phi_k(t)$ are the $K$
+functional principal components (eigenfunctions), and $c_{i,k}$ are the
+subject-specific FPC scores. Unlike standard PCA (which treats each timepoint
+independently), FPCA exploits the temporal smoothness of the data.
+
+```{r fpca, eval=FALSE}
+fpca_result <- fit_functional_pca(
+  score_wide,
+  pathway_levels = pathways,
+  time_levels    = time_lvls,
+  n_components   = 3
+)
+
+# Variance explained by each FPC
+fpca_result$variance_explained
+
+# Subject-level FPC scores
+head(fpca_result$subject_scores)
+```
+
+### Expected output — Variance explained
+
+```{r output-fpca, echo=FALSE}
+fpca_example <- data.frame(
+  FPC = paste0("FPC", 1:3),
+  Proportion = c(45.2, 22.6, 12.8),
+  Cumulative = c(45.2, 67.8, 80.6),
+  stringsAsFactors = FALSE
+)
+knitr::kable(fpca_example, caption = "Example functional PCA variance explained (%). FPC1 typically captures the dominant disease progression axis.", digits = 1)
+```
+
+### Expected output — Subject scores
+
+```{r output-fpca-scores, echo=FALSE}
+fpca_scores_example <- data.frame(
+  subject = c("S1","S2","S3","S4","S5","S6"),
+  group   = c("CTL","CTL","NL","NL","LS","LS"),
+  FPC1    = c(-2.1,-1.8,-0.5,-0.2,1.2,2.4),
+  FPC2    = c(0.3,-0.5,-1.1,0.8,-0.6,1.1),
+  stringsAsFactors = FALSE
+)
+knitr::kable(fpca_scores_example, caption = "Example functional PCA subject scores (head). Each row summarises one subject's entire longitudinal trajectory into FPC scores.", row.names = FALSE, digits = 2)
+```
+
+## Subject Scores
+
+```{r fpca-plot, eval=FALSE}
+fpca_result$subject_scores %>%
+  ggplot(aes(x = FPC1, y = FPC2, color = group)) +
+  geom_hline(yintercept = 0, color = "grey80") +
+  geom_vline(xintercept = 0, color = "grey80") +
+  geom_point(size = 2.8, alpha = 0.85) +
+  scale_color_manual(values = c(CTL = "grey45", NL = "#1b9e77", LS = "#d95f02")) +
+  labs(
+    x = sprintf("FPC1 (%.1f%%)", 100 * fpca_result$variance_explained$proportion[1]),
+    y = sprintf("FPC2 (%.1f%%)", 100 * fpca_result$variance_explained$proportion[2]),
+    title = "Functional PCA of pathway-by-time profiles"
+  ) +
+  theme_bw(base_size = 11) +
+  theme(panel.grid = element_blank())
+```
+
+Each point represents one subject's **entire** longitudinal trajectory
+summarised into two dimensions. Subjects with similar trajectory shapes
+cluster together.
+
+> **Figure:** see Fig. 13 in the Appendix figure gallery.
+
+# Part 5: Lagged Panel Autoregression
+
+This method quantifies **self-persistence**: how strongly a pathway's current
+state predicts its own future state, after controlling for group and time
+interval.
+
+## Model
+
+For each pathway $j$, a dynamic panel model is fitted:
+
+$$
+Y_{i,j,t+1} = \beta_{0,j} + \gamma_j\,Y_{i,j,t} + \boldsymbol{\beta}^{\mathsf{T}}\mathbf{X}_{i,t} + \epsilon_{i,j,t+1}
+$$
+
+where $\gamma_j$ is the **self-lag coefficient** and $\mathbf{X}_{i,t}$
+includes covariates (group, interval). A large positive $\gamma_j$ indicates
+strong temporal inertia; a $\gamma_j$ near zero suggests that the pathway's
+future state is largely determined by external covariates rather than its
+own history.
+
+```{r lagged-panel, eval=FALSE}
+panel_result <- fit_lagged_panel_model(
+  transition_pairs,
+  pathway_levels = pathways,
+  covariates = c("group", "interval"),
+  include_self_lag  = TRUE,
+  include_cross_lags = FALSE
+)
+
+# Self-lag estimates with FDR adjustment
+self_lag_terms <- panel_result$terms %>%
+  filter(grepl("^from__", term)) %>%
+  arrange(estimate)
+
+head(self_lag_terms, 15)
+
+# Model-level metrics
+head(panel_result$metrics)
+```
+
+### Expected output
+
+```{r output-lagged, echo=FALSE}
+lag_example <- data.frame(
+  pathway  = c("Barrier_Dysfunction","IFN_Response","Th2_Polarization",
+               "JAK_STAT","Cornified_Envelope","IL1_IL6_TNF","Lipid_Metabolism","Matrix_Remodeling"),
+  estimate = c(0.62, 0.55, 0.48, 0.44, 0.38, 0.32, -0.12, 0.28),
+  p_adj    = c(0.002, 0.004, 0.006, 0.008, 0.014, 0.021, 0.156, 0.035),
+  stringsAsFactors = FALSE
+)
+knitr::kable(lag_example, caption = "Example lagged panel self-lag coefficients (γ_j). Large positive values indicate strong temporal persistence. FDR < 0.1 highlighted in red in the figure.", digits = 3)
+```
+
+### Model-level metrics
+
+```{r output-panel-metrics, echo=FALSE}
+metrics_example <- data.frame(
+  pathway = c("Barrier_Dysfunction","IFN_Response","Th2_Polarization",
+              "JAK_STAT","Cornified_Envelope","IL1_IL6_TNF"),
+  r_squared = c(0.72, 0.68, 0.64, 0.61, 0.58, 0.54),
+  sigma     = c(0.18, 0.21, 0.22, 0.24, 0.25, 0.27),
+  n_obs     = rep(180, 6),
+  stringsAsFactors = FALSE
+)
+knitr::kable(metrics_example, caption = "Example panel model metrics (head). R² indicates how well the lagged model predicts pathway(t+1). Higher R² = stronger temporal predictability.", row.names = FALSE, digits = 2)
+```
+
+## Visualisation
+
+```{r lagged-panel-plot, eval=FALSE}
+self_lag_terms %>%
+  mutate(pathway = factor(pathway, levels = pathway)) %>%
+  ggplot(aes(x = estimate, y = pathway, fill = p_adj < 0.1)) +
+  geom_col(width = 0.7) +
+  geom_vline(xintercept = 0, color = "grey45") +
+  scale_fill_manual(values = c(`FALSE` = "grey65", `TRUE` = "#B2182B")) +
+  labs(x = "Self-lag coefficient (γ)", y = NULL,
+       fill = "FDR < 0.1",
+       title = "Lagged panel autoregressive effects",
+       subtitle = "Pathway(t+1) ~ pathway(t) + group + interval") +
+  theme_bw(base_size = 11) +
+  theme(panel.grid = element_blank())
+```
+
+Pathways with significant self-lag (FDR $< 0.1$) are highlighted in red.
+
+> **Figure:** see Fig. 14 in the Appendix figure gallery.
+
+# Part 6: Biology-Aware Optimal Transport
+
+The entropy-regularised OT (Sinkhorn) formulation incorporates a biological
+cost matrix $M_{u,v}$ that penalises transport between dissimilar pathway
+categories.
+
+## Cost matrix
+
+```{r ot-cost, eval=FALSE}
+# Build category-based cost matrix
+pathway_categories <- get_pathway_categories(pathways)
+cost_mat <- build_biology_cost_matrix(pathways, pathway_categories)
+
+# Compute Sinkhorn OT with biology-aware costs
+ot_flows <- compute_longitudinal_ot_flows(
+  props,
+  time_levels = time_lvls,
+  group_levels = group_lvls,
+  cost_matrix  = cost_mat,
+  epsilon  = 0.08,
+  min_flow = 0.005
+)
+
+# OT cost by group and interval
+ot_flows$summary
+```
+
+## OT Cost Visualisation
+
+```{r ot-cost-plot, eval=FALSE}
+plot_ot_cost_bars(ot_flows$summary)
+```
+
+Higher OT cost indicates that the pathway distribution undergoes larger
+(and biologically more "expensive") changes between consecutive timepoints.
+
+# Part 7: Bootstrap Edge Stability
+
+Sparse VAR edges can be sensitive to the particular sample. Bootstrap
+resampling quantifies edge **stability** — the proportion of bootstrap
+replicates in which a given edge appears with the same sign.
+
+```{r bootstrap, eval=FALSE}
+bootstrap_result <- bootstrap_edge_stability(
+  transition_pairs,
+  pathway_levels = pathways,
+  n_bootstrap = 100,
+  alpha = 0.6,
+  lambda_rule = "lambda.1se",
+  seed = 193309
+)
+
+# Extract stable edges (stability > 0.5)
+stable_edges <- select_stable_edges(bootstrap_result, min_stability = 0.5)
+head(stable_edges, 15)
+```
+
+## Stability Heatmap
+
+```{r bootstrap-heatmap, eval=FALSE}
+plot_bootstrap_stability_heatmap(bootstrap_result)
+```
+
+Cells show the proportion of bootstrap runs where an edge was non-zero.
+Darker cells = more stable edges.
+
+## Stable Network
+
+```{r bootstrap-network, eval=FALSE}
+plot_bootstrap_sparse_network(bootstrap_result, min_stability = 0.5)
+```
+
+Only edges that appear in $>50\%$ of bootstrap replicates are drawn.
+Edge labels show the stability proportion.
+
+# Summary
+
+This vignette covered the **advanced** `latentPathR` methods:
+
+| Function | Purpose | Key formula |
+|----------|---------|-------------|
+| `fit_sparse_var()` | Sparse VAR(1) with Elastic Net | $\hat{W} = \arg\min \sum\|Y_{t+1}-Y_tW\|_2^2 + \lambda(\alpha\|W\|_1 + \frac{1-\alpha}{2}\|W\|_2^2)$ |
+| `compute_latent_trajectory()` | PCA latent space projection | $\bar{Y} = U\Sigma V^{\mathsf{T}}$ |
+| `fit_pathway_gam()` | Group-specific smooth splines | $Y_{i,t} = f_{g(i)}(t) + s_i + \epsilon_{i,t}$ |
+| `fit_functional_pca()` | FPCA of trajectory curves | $X_i(t) \approx \mu(t) + \sum c_{i,k}\phi_k(t)$ |
+| `fit_lagged_panel_model()` | Dynamic panel autoregression | $Y_{i,j,t+1} = \beta_{0,j} + \gamma_j Y_{i,j,t} + \boldsymbol{\beta}^{\mathsf{T}}\mathbf{X}_{i,t}$ |
+| `compute_longitudinal_ot_flows()` | Sinkhorn OT with biology cost | $W_\varepsilon(P,Q) = \min_\pi\sum\pi_{u,v}M_{u,v} - \varepsilon H(\pi)$ |
+| `bootstrap_edge_stability()` | Bootstrap VAR edge assessment | — |
+
+For the core analysis pipeline (pathway scoring, state discovery, Markov
+transitions, ridge transitions, mixed-effects models), see the companion
+vignette: `vignette("gse193309_tutorial", package = "latentPathR")`.
+
+# Appendix: Complete Figure Gallery {.appendix}
+
+All 14 figures generated by the `demo_generate_plots.R` script, spanning
+core exploratory plots through advanced modelling approaches.
+
+## Core exploratory plots (Figs 1–5)
+
+#### Spaghetti plots by pathway {.tabset}
+
+```{r gallery-core-a, echo=FALSE, out.width='85%', fig.cap='Spaghetti: Th2 Polarization.'}
+knitr::include_graphics("figures/01_gsva_spaghetti_th2polarization.png")
+```
+
+```{r gallery-core-b, echo=FALSE, out.width='85%', fig.cap='Spaghetti: JAK/STAT.'}
+knitr::include_graphics("figures/01_gsva_spaghetti_jakstat.png")
+```
+
+```{r gallery-core-c, echo=FALSE, out.width='85%', fig.cap='Spaghetti: IFN Response.'}
+knitr::include_graphics("figures/01_gsva_spaghetti_ifnresponse.png")
+```
+
+```{r gallery-core-d, echo=FALSE, out.width='85%', fig.cap='Spaghetti: Barrier Dysfunction.'}
+knitr::include_graphics("figures/01_gsva_spaghetti_barrierdysfunction.png")
+```
+
+#### Summary panels
+
+```{r gallery-core-summary, echo=FALSE, out.width='100%', fig.cap='(A) Pathway score heatmap. (B) Proportion bar chart. (C) Markov transition area plot (aggregate persistence vs. switching). (D) Alluvial diagram — individual-level dominant pathway flows. (E) Dominant pathway frequency bar chart — % of subjects per pathway.'}
+knitr::include_graphics(c(
+  "figures/02_pathway_heatmap.png",
+  "figures/03_proportion_bars.png",
+  "figures/04_transition_area.png",
+  "figures/05_dominant_pathway_alluvial.png",
+  "figures/05b_dominant_pathway_bar.png"
+))
+```
+
+## Transition & network models (Figs 6–7)
+
+```{r gallery-network, echo=FALSE, out.width='100%', fig.cap='Transition network models. (A) Ridge-penalised VAR(1) transition network. (B) Elastic Net sparse VAR network — note the dramatically fewer edges compared to ridge.'}
+knitr::include_graphics(c(
+  "figures/06_ridge_transition_network.png",
+  "figures/07_sparse_var_network.png"
+))
+```
+
+## Latent-space & optimal transport (Figs 8–11)
+
+```{r gallery-latent, echo=FALSE, out.width='100%', fig.cap='Latent-space and OT models. (A) PCA trajectory map (PC1 vs PC2). (B) PCA loading biplot. (C) Total variation distribution shift. (D) Biology-aware OT cost.'}
+knitr::include_graphics(c(
+  "figures/08_pca_trajectory_map.png",
+  "figures/09_pca_loading_biplot.png",
+  "figures/10_distribution_shift_bars.png",
+  "figures/11_biology_aware_ot_cost.png"
+))
+```
+
+## Longitudinal modelling approaches (Figs 12–14)
+
+#### GAM trajectories by pathway {.tabset}
+
+```{r gallery-long-a, echo=FALSE, out.width='85%', fig.cap='GAM: Th2 Polarization.'}
+knitr::include_graphics("figures/12_gam_nonlinear_01.png")
+```
+
+```{r gallery-long-b, echo=FALSE, out.width='85%', fig.cap='GAM: JAK/STAT.'}
+knitr::include_graphics("figures/12_gam_nonlinear_02.png")
+```
+
+```{r gallery-long-c, echo=FALSE, out.width='85%', fig.cap='GAM: IFN Response.'}
+knitr::include_graphics("figures/12_gam_nonlinear_03.png")
+```
+
+```{r gallery-long-d, echo=FALSE, out.width='85%', fig.cap='GAM: IL1/IL6/TNF.'}
+knitr::include_graphics("figures/12_gam_nonlinear_04.png")
+```
+
+```{r gallery-long-e, echo=FALSE, out.width='85%', fig.cap='GAM: Barrier Dysfunction.'}
+knitr::include_graphics("figures/12_gam_nonlinear_05.png")
+```
+
+#### Other longitudinal panels
+
+```{r gallery-long-fpca, echo=FALSE, out.width='100%', fig.cap='(A) Functional PCA subject scores. (B) Lagged panel autoregressive self-lag coefficients.'}
+knitr::include_graphics(c(
+  "figures/13_functional_pca_subject_scores.png",
+  "figures/14_lagged_panel_self_lag_coefficients.png"
+))
+```
+
+# Session Information
+
+```{r session-info}
+sessionInfo()
+```

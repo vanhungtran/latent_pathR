@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Roadmap Reference
+    url: https://github.com/vanhungtran/latentPathR/blob/main/ROADMAP.md
+    about: Review roadmap phases and statuses before opening an issue.
+  - name: Issue Planning Reference
+    url: https://github.com/vanhungtran/latentPathR/blob/main/ISSUE_ROADMAP.md
+    about: Reuse the existing issue-ready scopes and acceptance criteria when relevant.

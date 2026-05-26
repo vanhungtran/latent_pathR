@@ -1,0 +1,50 @@
+name: Method Validation
+description: Validate or harden an existing analytical method from the roadmap.
+title: "[Method] "
+labels:
+  - method
+  - validation
+body:
+  - type: input
+    id: roadmap_id
+    attributes:
+      label: Roadmap ID
+      description: Reference the task number from ROADMAP.md.
+      placeholder: "1"
+    validations:
+      required: true
+  - type: dropdown
+    id: phase
+    attributes:
+      label: Phase
+      options:
+        - Phase 1: Stabilize Existing Advanced Methods
+        - Phase 2: Harden Statistical Inference
+        - Phase 5: Optional Exploratory Research Modules
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Risk
+      description: Describe the failure mode, instability, or validation gap.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope
+      description: Summarize the intended code, documentation, and test changes.
+      placeholder: |
+        - update implementation
+        - add or tighten tests
+        - document intended behavior
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: List the concrete checks that must pass before closing the issue.
+    validations:
+      required: true

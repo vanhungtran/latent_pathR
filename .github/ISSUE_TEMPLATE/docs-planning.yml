@@ -1,0 +1,35 @@
+name: Documentation or Planning
+description: Update vignettes, roadmap state, or planning documents.
+title: "[Docs] "
+labels:
+  - documentation
+body:
+  - type: input
+    id: roadmap_id
+    attributes:
+      label: Related Roadmap ID
+      description: Leave blank only if the change is not tied to a specific roadmap item.
+      placeholder: "11"
+    validations:
+      required: false
+  - type: textarea
+    id: objective
+    attributes:
+      label: Objective
+      description: Describe the documentation or planning update.
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Affected Files
+      description: List the vignette, roadmap, or design files expected to change.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance Criteria
+      description: Define the expected outcome, such as a building vignette or synchronized roadmap status.
+    validations:
+      required: true

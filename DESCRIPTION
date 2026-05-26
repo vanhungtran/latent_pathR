@@ -1,0 +1,78 @@
+Package: latentPathR
+Type: Package
+Title: Latent Pathway Analysis for Longitudinal Transcriptomics
+Version: 0.1.0
+Authors@R: c(
+    person("Lucas VHH", "Tran", email = "tranhungydhcml@gmail.com",
+           role = c("aut", "cre"))
+    )
+Author: Lucas VHH Tran [aut, cre]
+Maintainer: Lucas VHH Tran <tranhungydhcml@gmail.com>
+Description: Comprehensive toolkit for latent pathway analysis of longitudinal
+    transcriptomic data. Implements gene set variation analysis (GSVA), latent
+    state discovery via k-means clustering, Markov transition modeling, ridge
+    regression for pathway dynamics, sparse vector autoregression, optimal
+    transport analysis, and mixed-effects longitudinal modeling. Designed for
+    studying disease progression in atopic dermatitis and similar conditions.
+License: MIT + file LICENSE
+Encoding: UTF-8
+LazyData: true
+RoxygenNote: 7.3.3
+Depends:
+    R (>= 4.1.0)
+Imports:
+    methods,
+    dplyr (>= 1.1.0),
+    tidyr (>= 1.3.0),
+    ggplot2 (>= 3.4.0),
+    tibble (>= 3.2.0),
+    rlang (>= 1.1.0),
+    edgeR (>= 3.38.0),
+    AnnotationDbi (>= 1.60.0),
+    org.Hs.eg.db (>= 3.16.0),
+    scales (>= 1.2.0),
+    igraph (>= 1.4.0),
+    ggraph (>= 2.1.0),
+    ggrepel (>= 0.9.0),
+    lme4 (>= 1.1.0),
+    glmnet (>= 4.1.0),
+    checkmate (>= 2.0.0),
+    SummarizedExperiment (>= 1.28.0)
+Suggests:
+    broom.mixed (>= 0.2.0),
+    GSVA (>= 1.46.0),
+    MASS,
+    testthat (>= 3.0.0),
+    knitr (>= 1.42),
+    rmarkdown (>= 2.20),
+    BiocStyle (>= 2.26.0),
+    cluster (>= 2.1.0),
+    circlize,
+    dynamicTreeCut,
+    gganimate,
+    vegan (>= 2.6.0),
+    glasso,
+    ggalluvial (>= 0.12.0),
+    huge,
+    matrixStats,
+    nlme,
+    plotly,
+    psych,
+    reticulate,
+    survival,
+    survminer,
+    uwot,
+    viridis (>= 0.6.0),
+    patchwork (>= 1.1.0),
+    ggforce (>= 0.4.0),
+    forcats (>= 1.0.0),
+    stringr (>= 1.5.0),
+    Matrix (>= 1.5.0),
+    lmerTest (>= 3.1.0),
+    mgcv (>= 1.8.0),
+    depmixS4 (>= 1.5.0),
+    lcmm (>= 2.0.0),
+    WGCNA
+URL: https://github.com/vanhungtran/latentPathR
+BugReports: https://github.com/vanhungtran/latentPathR/issues
+VignetteBuilder: knitr
